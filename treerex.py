@@ -29,6 +29,12 @@ def parse_arguments():
     )
 
     parser.add_argument(
+        "--data",
+        type=Path,
+        help="Feature table (.parquet, .csv or .npy). NPY requires --features.",
+    )
+
+    parser.add_argument(
         "--model",
         type=Path,
         #required=True,
@@ -59,7 +65,7 @@ def parse_arguments():
 
     parser.add_argument(
         "--mode",
-        choices=["validate", "inspect", "extract", "frequent-rules"],
+        choices=["validate", "inspect", "extract", "frequent-rules", "export-activations"],
         default="validate",
         help="Execution mode: 'validate' only checks inputs; 'inspect' prints basic tree information; 'extract' extracts decisional tree rules; 'frequent-rules' extracts the most frequent rules from a .json file provive through the --rules arg."
     )
@@ -83,6 +89,11 @@ def parse_arguments():
         type=int,
         default=4,
         help="Maximum tree depth shown in the generated graph visualization."
+    )
+
+    parser.add_argument(
+        "--labels", type=Path,
+        help="Label Parquet with a label column in the same row order as --data."
     )
 
     arguments = parser.parse_args()
@@ -581,43 +592,55 @@ def load_model(model_path):
     return model
 
 def load_feature_names(features_path: Path):
-    """
-    Loads feature names in the correct order.
-    """
-    logger.info("\033[33mLoading feature names from %s\033[0m", features_path)
+    """Load feature names in column order."""
+    logger.info("Loading feature names from %s", features_path)
+    suffix = features_path.suffix.lower()
+    required = {"feature_position", "feature_name"}
 
-    feature_names = []
-    with features_path.open(mode="r", newline="", encoding="utf-8-sig") as file:
-        reader = csv.DictReader(file)
-        required_columns = {"feature_position", "feature_name"}
+    if suffix == ".npy":
+        import numpy as np
 
-        missing_columns = required_columns - set(reader.fieldnames or [])
-        if missing_columns:
-            raise ValueError(f"Feature file is missing required columns: {sorted(missing_columns)}")
+        values = np.load(features_path, allow_pickle=False)
+        if values.ndim != 1 or values.dtype.kind not in "US":
+            raise ValueError("--features .npy must be a 1-D string array.")
+        names = values.astype(str).tolist()
 
-        rows = []
-        for row in reader:
-            rows.append({
-                "feature_position": int(row["feature_position"]),
-                "feature_name": row["feature_name"]
-            })
-    rows.sort(key=lambda row: row["feature_position"])
+    elif suffix in (".csv", ".parquet"):
+        if suffix == ".csv":
+            with features_path.open(newline="", encoding="utf-8-sig") as file:
+                reader = csv.DictReader(file)
+                if not required.issubset(reader.fieldnames or []):
+                    raise ValueError("--features requires feature_position and feature_name.")
+                rows = list(reader)
+        else:
+            import pandas as pd
 
-    expected_positions = list(range(len(rows)))
+            table = pd.read_parquet(features_path)
+            if not required.issubset(table.columns):
+                raise ValueError("--features requires feature_position and feature_name.")
+            rows = table.to_dict("records")
 
-    actual_position = []
-    for row in rows:
-        actual_position.append(row["feature_position"])
+        positions = []
+        for row in rows:
+            raw = row["feature_position"]
+            position = int(raw)
+            if not isinstance(raw, str) and raw != position:
+                raise ValueError("feature_position must be an integer.")
+            positions.append((position, row["feature_name"]))
 
-    if actual_position != expected_positions:
-        raise ValueError(f"Feature positions are not contiguous or do not start from 0. Expected {expected_positions[:10]}..., found {actual_position[:10]}...")
+        positions.sort(key=lambda entry: entry[0])
+        if [position for position, _ in positions] != list(range(len(positions))):
+            raise ValueError("feature_position must be unique and contiguous from 0.")
+        names = [name for _, name in positions]
 
-    feature_names = []
-    for row in rows:
-        feature_name = row["feature_name"]
-        feature_names.append(feature_name)
+    else:
+        raise ValueError("--features supports .csv, .parquet and .npy.")
 
-    return feature_names
+    if not names or any(not isinstance(name, str) or not name.strip() for name in names):
+        raise ValueError("--features must contain nonempty feature names.")
+    if len(names) != len(set(names)):
+        raise ValueError("--features contains duplicate names.")
+    return names
 
 def save_inspection_csv(inspection_rows: list[dict], output_path: Path):
     """
@@ -962,6 +985,44 @@ def main():
     features_path = args.features
     scalers_path = args.scalers
     rules_path = args.rules
+
+    if args.mode == "export-activations":
+        from rule_activation import export_rule_activations
+
+        if rules_path is None or args.data is None:
+            raise ValueError("Export requires --rules and --data.")
+
+        validate_input(args.data, "Feature data")
+
+        feature_names = None
+        if args.data.suffix.lower() == ".npy":
+            if features_path is None:
+                raise ValueError("--data .npy requires --features.")
+            validate_input(features_path, "Feature names file")
+            feature_names = load_feature_names(features_path)
+
+        rules = load_rules_json(rules_path)
+        output_path = args.output_dir / "rule_activations.npz"
+        activations = export_rule_activations(rules, args.data, output_path, feature_names=feature_names)
+
+        if args.labels is not None:
+            import pandas as pd
+            from rule_activation import compute_rule_statistics
+
+            validate_input(args.labels, "Labels file")
+            labels = pd.read_parquet(args.labels, columns=["label"])["label"]
+            id_field = "frequency_rank" if "frequency_rank" in rules[0] else "rule_id"
+
+            statistics = compute_rule_statistics(activations, labels, rules, id_field)
+            statistics_path = output_path.with_name("rule_statistics.csv")
+            statistics.to_csv(statistics_path, index=False)
+            logger.info("Rule statistics saved to %s", statistics_path)
+
+        logger.info("Activation matrix shape: %s", activations.shape)
+        logger.info("Activations for ID 1: %d", activations[1].sum())
+        logger.info("Activations saved to %s", output_path)
+        return
+
     if args.mode == "frequent-rules":
         if rules_path is None:
             raise ValueError("--rules is required when --mode frequent-rules is selected.")
