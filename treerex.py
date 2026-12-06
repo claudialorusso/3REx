@@ -13,7 +13,7 @@ from datetime import datetime
 import subprocess
 import math
 import re
-
+from rule_redundancy import ( find_rule_relationships, remove_redundant_conditions, deduplicate_rules)
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message)s")
 
@@ -65,9 +65,24 @@ def parse_arguments():
 
     parser.add_argument(
         "--mode",
-        choices=["validate", "inspect", "extract", "frequent-rules", "export-activations"],
+        choices=[
+            "validate",
+            "inspect",
+            "extract",
+            "frequent-rules",
+            "simplify-rules",
+            "export-activations",
+            "audit-rule-relationships",
+            "deduplicate-rules"
+        ],
         default="validate",
         help="Execution mode: 'validate' only checks inputs; 'inspect' prints basic tree information; 'extract' extracts decisional tree rules; 'frequent-rules' extracts the most frequent rules from a .json file provive through the --rules arg."
+    )
+
+    parser.add_argument(
+        "--remove-redundancy",
+        action="store_true",
+        help="Remove redundant conditions before exporting rules."
     )
 
     parser.add_argument(
@@ -807,19 +822,25 @@ def save_frequent_rules_summary_csv(frequent_rules, output_path: Path):
     logger.info("Frequent-rule summary saved to %s", output_path)
 
 
-def analyze_and_save_frequent_rules(rules, output_dir):
+def analyze_and_save_frequent_rules(rules, output_dir, remove_redundancy=False):
     """
-    Finds frequent rules and saves them.
+    Clusters frequent rules starting from the original paths.
+    If required, it simplifies the representative rule for each group
+    before saving the file.
     """
     validate_rules(rules)
 
     logger.info("Analysing %d extracted rules.", len(rules))
 
-    frequent_rules = find_frequent_rules(rules, ignore_condition_order=True)
+    frequent_rules = find_frequent_rules(rules, ignore_condition_order=True) #True enables commutative
     if not frequent_rules:
         logger.info("No duplicate rules were found.")
         return []
-
+    if remove_redundancy:
+        for group in frequent_rules:
+            representative = group["representative_rule"]
+            simplified_representative = remove_redundant_conditions(representative)
+            group["representative_rule"] = simplified_representative
     first_group = frequent_rules[0]
     representative_rule = first_group["representative_rule"]
     logger.info(f"Most frequent exact rule: occurrences={first_group['occurrences']}, tree_count={first_group['tree_count']}, forest_coverage=%.2f%%, trees={first_group['tree_indices']}",  first_group["forest_coverage_percentage"])
@@ -973,6 +994,61 @@ def save_rules_summary_csv(rules, output_path: Path):
             })
     logger.info(f"Rule summary saved to {output_path}")
 
+
+
+def simplify_rule_list(rules):
+    """
+    Receives the list of rules read from json and
+    returns the simplified rules in the same order.
+    Updates the count and the text of the conditions when they are
+    present in the original rule.
+    """
+    simplified_rules = []
+    removed_condition_count = 0
+
+    for rule in rules:
+        simplified_rule = remove_redundant_conditions(rule)
+
+        original_count = len(rule["conditions"])
+        simplified_count = len(simplified_rule["conditions"])
+        removed_condition_count += original_count - simplified_count
+
+        if "condition_count" in rule:
+            simplified_rule["condition_count"] = simplified_count
+
+        if "formatted_rule" in rule:
+            simplified_rule["formatted_rule"] = _format_rule(simplified_rule)
+
+        simplified_rules.append(simplified_rule)
+
+    logger.info(
+        "Removed %d redundant conditions from %d rules.",
+        removed_condition_count,
+        len(rules)
+    )
+    return simplified_rules
+
+def save_rule_relationships_csv(relationships, output_path):
+    """
+    Save one CSV row per pair of equivalent or nested antecedents.
+    """
+    columns = [
+        "relationship",
+        "first_rule_id",
+        "second_rule_id",
+        "first_class",
+        "second_class"
+    ]
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with output_path.open("w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, fieldnames=columns)
+        writer.writeheader()
+
+        for relationship in relationships:
+            writer.writerow(relationship)
+
 def main():
     logger.info("\033[94mInitializing 3REx\033[0m")
     # read arguments
@@ -985,6 +1061,57 @@ def main():
     features_path = args.features
     scalers_path = args.scalers
     rules_path = args.rules
+    if args.mode == "deduplicate-rules":
+        if rules_path is None:
+            raise ValueError("--rules is required when using deduplicate-rules.")
+
+        rules = load_rules_json(rules_path)
+        retained_rules = deduplicate_rules(rules)
+
+        removed_count = len(rules) - len(retained_rules)
+        logger.info(
+            "Removed %d equivalent rules; retained %d of %d.",
+            removed_count,
+            len(retained_rules),
+            len(rules),
+        )
+
+        output_path = args.output_dir / f"{rules_path.stem}_deduplicated.json"
+        save_rules_json(retained_rules, output_path)
+        return
+    if args.mode == "audit-rule-relationships":
+        if rules_path is None:
+            raise ValueError("--rules is required when auditing rule relationships.")
+
+        rules = load_rules_json(rules_path)
+        if not rules:
+            raise ValueError("The rules file is empty.")
+
+        if "frequency_rank" in rules[0]:
+            id_field = "frequency_rank"
+        else:
+            id_field = "rule_id"
+
+        relationships = find_rule_relationships(rules, id_field)
+
+        output_filename = f"{rules_path.stem}_relationships.csv"
+        output_path = args.output_dir / output_filename
+        save_rule_relationships_csv(relationships, output_path)
+
+        logger.info("Found %d rule relationships.", len(relationships))
+        logger.info("Rule relationships saved to %s", output_path)
+        return
+    if args.mode == "simplify-rules":
+        if rules_path is None:
+            raise ValueError("--rules is required when using simplify-rules.")
+
+        rules = load_rules_json(rules_path)
+        simplified_rules = simplify_rule_list(rules)
+
+        output_filename = f"{rules_path.stem}_simplified.json"
+        output_path = args.output_dir / output_filename
+        save_rules_json(simplified_rules, output_path)
+        return
 
     if args.mode == "export-activations":
         from rule_activation import export_rule_activations
@@ -1031,7 +1158,7 @@ def main():
         validate_rules(rules)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         run_output_dir = (args.output_dir / "frequent_rules" / timestamp)
-        analyze_and_save_frequent_rules(rules=rules, output_dir=run_output_dir)
+        analyze_and_save_frequent_rules(rules=rules, output_dir=run_output_dir, remove_redundancy=args.remove_redundancy)
         return
 
     if model_path is None:
@@ -1132,9 +1259,12 @@ def main():
                 scaler_type_counts[scaler_type] += 1
             logger.info(f"Object types: {scaler_type_counts}")
 
+        rules_for_export = all_rules
+        if args.remove_redundancy:
+            rules_for_export = simplify_rule_list(all_rules)
         formatted_rules_model = []
         formatted_rules_original = []
-        for rule in all_rules:
+        for rule in rules_for_export:
             model_rule = _format_rule(rule, use_original_threshold=False)
             formatted_rules_model.append(model_rule)
             if scalers is not None:
@@ -1163,10 +1293,10 @@ def main():
             txt_output_path_scalers = run_output_dir / "rules_with_scalers.txt"
             save_rules_txt(formatted_rules=formatted_rules_original, output_path=txt_output_path_scalers)
 
-        save_rules_json(rules=all_rules, output_path=json_output_path)
-        save_rules_summary_csv(rules=all_rules, output_path=summary_output_path)
+        save_rules_json(rules=rules_for_export, output_path=json_output_path)
+        save_rules_summary_csv(rules=rules_for_export, output_path=summary_output_path)
         frequent_rules_output_dir = (run_output_dir / "frequent_rules")
-        analyze_and_save_frequent_rules(rules=all_rules, output_dir=frequent_rules_output_dir)
+        analyze_and_save_frequent_rules(rules=all_rules, output_dir=frequent_rules_output_dir, remove_redundancy=args.remove_redundancy)
 
 
 
@@ -1182,3 +1312,4 @@ if __name__ == "__main__":
         elapsed_seconds = time.time() - start_time
         logger.info("\033[33mTotal runtime: %.2fs\033[0m", elapsed_seconds)
         logger.info("\033[33mTotal runtime: %.2fmin\033[0m", elapsed_seconds / 60)
+
