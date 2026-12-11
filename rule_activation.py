@@ -118,7 +118,10 @@ def export_rule_activations(rules, features_path, output_path, feature_names=Non
 
     return activations
 
-def compute_rule_statistics(activations, labels, rules, id_field):
+def compute_rule_statistics(activations, labels, rules, id_field, m_estimate_strength=100.0):
+    """Compute per-rule counts and smoothed precision on the supplied labeled split."""
+    if not np.isfinite(m_estimate_strength) or m_estimate_strength <= 0:
+        raise ValueError("m_estimate_strength must be positive and finite.")
     if len(labels) != len(activations) or labels.isna().any() or not len(labels):
         raise ValueError("Expected one nonmissing label per activation row.")
 
@@ -131,6 +134,11 @@ def compute_rule_statistics(activations, labels, rules, id_field):
 
     n_rows = len(labels)
     n_rules = len(suggested)
+    # compute each class frequency in the training
+    frequencies = pd.Series(labels).value_counts(normalize=True)
+    n_classes = max(2, len(set(suggested) | set(frequencies.index)))
+    #this is the class priority: for each rule, retrives the frequence of the suggested class
+    prior = frequencies.reindex(suggested, fill_value=0).to_numpy(dtype=float)
     n_active = np.zeros(n_rules, dtype=np.int64)
     n_correct = np.zeros(n_rules, dtype=np.int64)
 
@@ -142,9 +150,11 @@ def compute_rule_statistics(activations, labels, rules, id_field):
         n_active += flags.sum(axis=0)
         n_correct += (flags & agrees).sum(axis=0)
 
-    precision = np.full(n_rules, np.nan)
+    precision = np.full(n_rules, np.nan) #if a rule does not activate, precision may be undefined
     np.divide(n_correct, n_active, out=precision, where=n_active != 0)
-
+    laplace = (n_correct + 1.0) / (n_active + float(n_classes)) #adds up a virtual observation for each class
+    # m_estimate is similar to laplace but adds up m virtual observation based on the frequency of the suggested class
+    m_estimate = (n_correct + m_estimate_strength * prior) / (n_active + m_estimate_strength)
     return pd.DataFrame({
         id_field: activations.columns,
         "suggested_class": suggested,
@@ -153,5 +163,9 @@ def compute_rule_statistics(activations, labels, rules, id_field):
         "n_correct": n_correct,
         "coverage": n_active / n_rows,
         "precision": precision,
-        "support": n_correct / n_rows
+        "support": n_correct / n_rows,
+        "class_prior": prior,
+        "laplace": laplace,
+        "m_estimate": m_estimate,
+        "m_estimate_strength": m_estimate_strength
     })

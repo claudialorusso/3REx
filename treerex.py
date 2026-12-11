@@ -73,7 +73,8 @@ def parse_arguments():
             "simplify-rules",
             "export-activations",
             "audit-rule-relationships",
-            "deduplicate-rules"
+            "deduplicate-rules",
+            "filter-rules"
         ],
         default="validate",
         help="Execution mode: 'validate' only checks inputs; 'inspect' prints basic tree information; 'extract' extracts decisional tree rules; 'frequent-rules' extracts the most frequent rules from a .json file provive through the --rules arg."
@@ -110,8 +111,15 @@ def parse_arguments():
         "--labels", type=Path,
         help="Label Parquet with a label column in the same row order as --data."
     )
-
+    parser.add_argument(
+        "--class-label", #outputs a set of rules with a specific class label
+        help="Predicted class label to retain in filter-rules mode, e.g. 1."
+    )
+    parser.add_argument("--m-estimate-strength", type=float, default=100.0,
+                        help="Positive smoothing strength m for exported rule statistics.")
     arguments = parser.parse_args()
+    if not math.isfinite(arguments.m_estimate_strength) or arguments.m_estimate_strength <= 0:
+        parser.error("--m-estimate-strength must be positive and finite.")
     return arguments
 
 def validate_input(path: Path, description : str):
@@ -594,6 +602,26 @@ def load_rules_json(rules_path: Path):
     logger.info("Successfully loaded %d rules.",len(rules))
     return rules
 
+def filter_rules_by_class(rules, class_label):
+    """Retain rules whose conclusion matches the requested class."""
+    available_labels = set()
+    retained_rules = []
+
+    for rule in rules:
+        label = str(rule["predicted_class_label"])
+        available_labels.add(label)
+
+        if label == class_label:
+            retained_rules.append(rule)
+
+    if not retained_rules:
+        available = ", ".join(sorted(available_labels)) or "(none)"
+        raise ValueError(
+            f"No rules predict class {class_label!r}. Available class labels: {available}."
+        )
+
+    return retained_rules
+
 def load_model(model_path):
     """
     Loads the pre-trained Random Forest Classifier's model from a pickle file.
@@ -1061,6 +1089,26 @@ def main():
     features_path = args.features
     scalers_path = args.scalers
     rules_path = args.rules
+    if args.class_label is not None and args.mode != "filter-rules":
+        raise ValueError("--class-label is only supported with --mode filter-rules.")
+
+    if args.mode == "filter-rules":
+        if rules_path is None or args.class_label is None:
+            raise ValueError("filter-rules requires --rules and --class-label.")
+
+        validate_input(rules_path, "Rules file")
+        rules = load_rules_json(rules_path)
+        retained_rules = filter_rules_by_class(rules, args.class_label)
+
+        output_path = args.output_dir / f"{rules_path.stem}_filtered.json"
+        save_rules_json(retained_rules, output_path)
+        logger.info(
+            "Retained %d of %d rules for class %r.",
+            len(retained_rules),
+            len(rules),
+            args.class_label
+        )
+        return
     if args.mode == "deduplicate-rules":
         if rules_path is None:
             raise ValueError("--rules is required when using deduplicate-rules.")
@@ -1140,13 +1188,18 @@ def main():
             labels = pd.read_parquet(args.labels, columns=["label"])["label"]
             id_field = "frequency_rank" if "frequency_rank" in rules[0] else "rule_id"
 
-            statistics = compute_rule_statistics(activations, labels, rules, id_field)
+            statistics = compute_rule_statistics(
+                activations, labels, rules, id_field, m_estimate_strength=args.m_estimate_strength
+            )
             statistics_path = output_path.with_name("rule_statistics.csv")
             statistics.to_csv(statistics_path, index=False)
             logger.info("Rule statistics saved to %s", statistics_path)
 
         logger.info("Activation matrix shape: %s", activations.shape)
-        logger.info("Activations for ID 1: %d", activations[1].sum())
+        first_rule_id = activations.columns[0]
+        logger.info("Activations for ID %s: %d",
+            first_rule_id, activations[first_rule_id].sum()
+        )
         logger.info("Activations saved to %s", output_path)
         return
 

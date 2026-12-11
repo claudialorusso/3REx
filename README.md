@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="images/3REx-A-originale.png" alt="3REx logo" width="450">
+</p>
+
 # 3REx
 Tree Rules Extractor (3REx) automatically extracts rules from pre-trained *sklearn.ensemble* **RandomForestClassifier** models.
 
