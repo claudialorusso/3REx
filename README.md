@@ -91,7 +91,15 @@ Frequent-rule analysis treats `A AND B` and `B AND A` as the same rule for group
 python treerex.py --mode export-activations --rules input/rules.json --data input/X_train.parquet `
   --labels input/y_train.parquet --m-estimate-strength 100 --output-dir outputs/by_rule_set/all_original/train
 ```
-
+```powershell
+python treerex.py --mode export-activations `
+  --rules input/rules.json `
+  --data input/X_train.npy `
+  --features input/feature_names.csv `
+  --labels input/y_train.parquet `
+  --m-estimate-strength 100 `
+  --output-dir outputs/by_rule_set/all_original/train
+```
 `rule_activations.npz` contains three NumPy arrays:
 
 | Key | Contents                                                        |
