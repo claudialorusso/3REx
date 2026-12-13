@@ -244,17 +244,31 @@ def rule_equivalence_key(rule):
     return (tuple(feature_constraints), predicted_class)
 
 
-def deduplicate_rules(rules):
-    """
-    Keepw the first rule for each equivalent antecedent and predicted class.
-    Preserve the IDs and relative order of the retained rules.
-    """
+def deduplicate_rules(rules, preferred_class=None):
+    """Deduplicate rules and optionally resolve competing consequents, i.e., if preferred_class is passed
+    by the user, in case of logically equivalent rules, with respect to the antecedent,
+    3REx will store the rule having the preferred conclusion."""
+    # Find antecedents for which the preferred class is actually present.
+    preferred_antecedents = set()
+    if preferred_class is not None:
+        preferred_class = str(preferred_class)
+        for rule in rules:
+            if str(rule["predicted_class_label"]) == preferred_class:
+                antecedent, _ = rule_equivalence_key(rule)
+                if antecedent != "never_activates":
+                    preferred_antecedents.add(antecedent)
+
+    # Keep the first eligible rule for each antecedent and predicted class.
     seen_keys = set()
     retained_rules = []
 
     for rule in rules:
-        key = rule_equivalence_key(rule)
+        antecedent, predicted_class = rule_equivalence_key(rule)
 
+        if antecedent in preferred_antecedents and predicted_class != preferred_class:
+            continue
+
+        key = (antecedent, predicted_class)
         if key in seen_keys:
             continue
 

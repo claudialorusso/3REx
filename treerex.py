@@ -87,6 +87,17 @@ def parse_arguments():
     )
 
     parser.add_argument(
+        "--preferred-class",
+        metavar="LABEL",
+        help=(
+            "Only for deduplicate-rules. If rules with equivalent antecedents "
+            "predict different classes and one predicts LABEL, keep the first "
+            "rule that predicts LABEL. Otherwise, keep the first rule for each "
+            "antecedent and predicted class."
+        )
+    )
+
+    parser.add_argument(
         "--max-trees",
         type=int,
         default=1,
@@ -118,6 +129,8 @@ def parse_arguments():
     parser.add_argument("--m-estimate-strength", type=float, default=100.0,
                         help="Positive smoothing strength m for exported rule statistics.")
     arguments = parser.parse_args()
+    if arguments.preferred_class is not None and arguments.mode != "deduplicate-rules":
+        parser.error("--preferred-class requires --mode deduplicate-rules.")
     if not math.isfinite(arguments.m_estimate_strength) or arguments.m_estimate_strength <= 0:
         parser.error("--m-estimate-strength must be positive and finite.")
     return arguments
@@ -1114,7 +1127,7 @@ def main():
             raise ValueError("--rules is required when using deduplicate-rules.")
 
         rules = load_rules_json(rules_path)
-        retained_rules = deduplicate_rules(rules)
+        retained_rules = deduplicate_rules(rules, preferred_class=args.preferred_class)
 
         removed_count = len(rules) - len(retained_rules)
         logger.info(
@@ -1124,7 +1137,10 @@ def main():
             len(rules),
         )
 
-        output_path = args.output_dir / f"{rules_path.stem}_deduplicated.json"
+        suffix = "_deduplicated"
+        if args.preferred_class is not None:
+            suffix += "_preferred"
+        output_path = args.output_dir / f"{rules_path.stem}{suffix}.json"
         save_rules_json(retained_rules, output_path)
         return
     if args.mode == "audit-rule-relationships":
