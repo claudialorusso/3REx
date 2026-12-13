@@ -94,11 +94,11 @@ python treerex.py --mode export-activations --rules input/rules.json --data inpu
 
 `rule_activations.npz` contains three NumPy arrays:
 
-| Key | Contents |
-| --- | --- |
+| Key | Contents                                                        |
+| --- |-----------------------------------------------------------------|
 | `activations` | Boolean matrix. Rows are input observations. Columns are rules. |
-| `rule_ids` | One-dimensional vector with the ID for each matrix column. |
-| `rule_id_field` | Scalar naming the rule-ID field, `rule_id` or `frequency_rank`. |
+| `rule_ids` | One-dimensional vector with the ID for each matrix column.      |
+| `rule_id_field` | The rule-ID field, `rule_id` or `frequency_rank`.               |
 
 Passing `--labels` also creates `rule_statistics.csv`, with one row per rule. It reports `suggested_class`, `n_rows`, `n_active`, `n_correct`, `coverage`, `precision`, `support`, `class_prior`, `laplace`, `m_estimate`, and `m_estimate_strength`. These statistics describe the supplied split. Estimate rule weights from training statistics. Test statistics can be used to audit the rules on held-out examples.
 
@@ -115,6 +115,6 @@ outputs/by_rule_set/all_original/
     rule_statistics.csv
 ```
 
-A custom output root can be selected with `--output-dir`. Model inspection, extraction, and frequent-rule analysis can create subdirectories under that root.
+A custom output root can be selected with `--output-dir`.
 
 
